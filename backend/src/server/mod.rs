@@ -62,6 +62,11 @@ pub fn build_router(
         .route("/api/v1/core/stop", post(handlers_core::handle_core_stop))
         .route("/api/v1/core/restart", post(handlers_core::handle_core_restart))
         .route("/api/v1/core/reload", post(handlers_core::handle_core_reload))
+        .route(
+            "/api/v1/core/update-check",
+            get(handlers_core::handle_core_update_check),
+        )
+        .route("/api/v1/core/upgrade", post(handlers_core::handle_core_upgrade))
         // Profiles
         .route(
             "/api/v1/profiles",
@@ -198,13 +203,15 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let cfg = AppConfig {
             data_dir: dir.path().to_path_buf(),
+            bin_dir: dir.path().join("bin"),
             concord_dir: dir.path().join("concord"),
             state_dir: dir.path().join("state"),
+            seed_dir: None,
             listen_addr: ":8080".to_string(),
             web_secret: "test-secret-123".to_string(),
             web_secret_env: true,
             no_auth: false,
-            concord_bin: "nonexistent-concord-bin".to_string(),
+            concord_bin_override: Some("nonexistent-concord-bin".to_string()),
             core_addr: clash_addr.to_string(),
             geodata_dir: None,
             version: "test".to_string(),

@@ -4,13 +4,16 @@ use std::path::PathBuf;
 #[derive(Debug, Clone)]
 pub struct AppConfig {
     pub data_dir: PathBuf,
+    pub bin_dir: PathBuf,
     pub concord_dir: PathBuf,
     pub state_dir: PathBuf,
+    pub seed_dir: Option<PathBuf>,
     pub listen_addr: String,
     pub web_secret: String,
     pub web_secret_env: bool,
     pub no_auth: bool,
-    pub concord_bin: String,
+    /// Optional explicit binary override via CONCORD_BIN; when None, uses persisted `<data_dir>/bin/concord`.
+    pub concord_bin_override: Option<String>,
     pub core_addr: String,
     pub geodata_dir: Option<PathBuf>,
     pub version: String,
@@ -30,9 +33,24 @@ impl AppConfig {
             }
         });
 
-        let concord_bin = env_trimmed("CONCORD_BIN").unwrap_or_else(|| "concord".to_string());
+        let concord_bin_override = env_trimmed("CONCORD_BIN");
         let core_addr =
             env_trimmed("CONCORD_CORE_ADDR").unwrap_or_else(|| "127.0.0.1:9090".to_string());
+
+        let seed_dir = env_trimmed("CONCORD_SEED_DIR")
+            .map(PathBuf::from)
+            .or_else(|| {
+                for candidate in [
+                    "/usr/local/share/concord/seed",
+                    "/usr/local/share/concord-client/seed",
+                ] {
+                    let p = PathBuf::from(candidate);
+                    if p.is_dir() {
+                        return Some(p);
+                    }
+                }
+                None
+            });
 
         let (web_secret, web_secret_env) = match env::var("CONCORD_WEB_SECRET") {
             Ok(val) => {
@@ -56,17 +74,50 @@ impl AppConfig {
         };
 
         Self {
+            bin_dir: data_dir_path.join("bin"),
             concord_dir: data_dir_path.join("concord"),
             state_dir: data_dir_path.join("state"),
             data_dir: data_dir_path,
+            seed_dir,
             listen_addr,
             web_secret,
             web_secret_env,
             no_auth,
-            concord_bin,
+            concord_bin_override,
             core_addr,
             geodata_dir,
             version: ver,
+        }
+    }
+
+    pub fn persisted_core_path(&self) -> PathBuf {
+        if cfg!(windows) {
+            self.bin_dir.join("concord.exe")
+        } else {
+            self.bin_dir.join("concord")
+        }
+    }
+
+    pub fn persisted_tsnet_path(&self) -> PathBuf {
+        self.bin_dir.join("libconcord_tsnet.so")
+    }
+
+    pub fn persisted_version_path(&self) -> PathBuf {
+        self.bin_dir.join("concord-version")
+    }
+
+    pub fn active_core_binary(&self) -> PathBuf {
+        if let Some(ov) = &self.concord_bin_override {
+            return PathBuf::from(ov);
+        }
+        let persisted = self.persisted_core_path();
+        if persisted.is_file() {
+            return persisted;
+        }
+        if cfg!(windows) {
+            PathBuf::from("concord.exe")
+        } else {
+            PathBuf::from("concord")
         }
     }
 

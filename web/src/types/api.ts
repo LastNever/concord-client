@@ -39,6 +39,19 @@ export interface CoreStatus {
   tunIncapableReason?: string;
 }
 
+export interface CoreUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  publishedAt: string;
+  releaseUrl: string;
+  releaseNotes: string;
+  assetName: string;
+  assetSize: number;
+  corePath: string;
+  persisted: boolean;
+}
+
 export interface SubscriptionInfo {
   upload: number;
   download: number;

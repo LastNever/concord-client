@@ -6,6 +6,7 @@ import type {
   ClashProxiesResponse,
   ClashRulesResponse,
   CoreStatus,
+  CoreUpdateInfo,
   MitmConfig,
   MitmModule,
   MitmResponse,
@@ -106,6 +107,25 @@ export const api = {
   coreReload: () =>
     request<{ ok: boolean; check?: CheckResult; status: CoreStatus }>('/api/v1/core/reload', {
       method: 'POST',
+    }),
+  coreUpdateCheck: (proxy = '', mirror = '') => {
+    const params = new URLSearchParams();
+    if (proxy.trim()) params.set('proxy', proxy.trim());
+    if (mirror.trim()) params.set('mirror', mirror.trim());
+    const qs = params.toString();
+    return request<CoreUpdateInfo>(`/api/v1/core/update-check${qs ? `?${qs}` : ''}`);
+  },
+  coreUpgrade: (payload: { version?: string; proxy?: string; mirror?: string } = {}) =>
+    request<{
+      ok: boolean;
+      previousVersion: string;
+      newVersion: string;
+      assetName: string;
+      sha256: string;
+      corePath: string;
+    }>('/api/v1/core/upgrade', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   // Profiles

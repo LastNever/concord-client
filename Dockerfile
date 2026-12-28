@@ -171,14 +171,16 @@ RUN --mount=type=secret,id=github_token \
     tar -xzf "${TMP_DIR}/${ASSET_NAME}" -C "${TMP_DIR}"; \
     CONCORD_PATH="$(find "${TMP_DIR}" -maxdepth 3 -type f -name 'concord' | head -n1)"; \
     test -n "${CONCORD_PATH}"; \
-    install -m 0755 "${CONCORD_PATH}" /usr/local/bin/concord; \
+    mkdir -p /usr/local/share/concord/seed; \
+    install -m 0755 "${CONCORD_PATH}" /usr/local/share/concord/seed/concord; \
     TSNET_PATH="$(find "${TMP_DIR}" -maxdepth 3 -type f -name 'libconcord_tsnet.so' | head -n1 || true)"; \
     if [ -n "${TSNET_PATH}" ]; then \
-      install -m 0755 "${TSNET_PATH}" /usr/local/bin/libconcord_tsnet.so; \
+      install -m 0755 "${TSNET_PATH}" /usr/local/share/concord/seed/libconcord_tsnet.so; \
     fi; \
+    printf '%s\n' "${TAG_NAME}" > /usr/local/share/concord/seed/concord-version; \
     printf '%s\n' "${TAG_NAME}" > /etc/concord-version; \
     printf 'mode: rule\nrules:\n  - MATCH,DIRECT\n' > "${TMP_DIR}/smoke.yaml"; \
-    /usr/local/bin/concord -t -c "${TMP_DIR}/smoke.yaml"; \
+    LD_LIBRARY_PATH=/usr/local/share/concord/seed /usr/local/share/concord/seed/concord -t -c "${TMP_DIR}/smoke.yaml"; \
     rm -rf "${TMP_DIR}"
 
 COPY --from=rust-builder /out/concord-webui /usr/local/bin/concord-webui
@@ -186,10 +188,11 @@ COPY --from=rust-builder /out/concord-webui /usr/local/bin/concord-webui
 ENV CONCORD_DATA_DIR=/data \
     CONCORD_WEB_PORT=8080 \
     CONCORD_CORE_ADDR=127.0.0.1:9090 \
+    CONCORD_SEED_DIR=/usr/local/share/concord/seed \
     CONCORD_GEODATA_DIR=/usr/share/concord/geodata \
     TZ=Asia/Shanghai
 
-RUN mkdir -p /data/concord /data/state
+RUN mkdir -p /data/bin /data/concord /data/state
 
 VOLUME ["/data"]
 

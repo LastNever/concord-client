@@ -1,6 +1,18 @@
 import React, { useRef, useState } from 'react';
-import { Download, KeyRound, Languages, Palette, Server, Upload } from 'lucide-react';
+import {
+  ArrowUpCircle,
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  KeyRound,
+  Languages,
+  Palette,
+  RefreshCw,
+  Server,
+  Upload,
+} from 'lucide-react';
 import { api } from '../lib/api';
+import type { CoreUpdateInfo } from '../types/api';
 import { useI18n } from '../context/I18nContext';
 import { useTheme, type ThemeMode } from '../context/ThemeContext';
 import { useLive } from '../context/LiveContext';
@@ -23,7 +35,48 @@ export function SettingsPage({
   const [newSecret, setNewSecret] = useState('');
   const [updatingSecret, setUpdatingSecret] = useState(false);
 
+  const [updateInfo, setUpdateInfo] = useState<CoreUpdateInfo | null>(null);
+  const [checkingCore, setCheckingCore] = useState(false);
+  const [upgradingCore, setUpgradingCore] = useState(false);
+  const [dlMirror, setDlMirror] = useState('');
+  const [dlProxy, setDlProxy] = useState('');
+
   const importRef = useRef<HTMLInputElement | null>(null);
+
+  const handleCheckCore = async () => {
+    setCheckingCore(true);
+    try {
+      const info = await api.coreUpdateCheck(dlProxy, dlMirror);
+      setUpdateInfo(info);
+      if (info.updateAvailable) {
+        toast.info(`${t.settings.coreUpdateFound}: ${info.latestVersion}`);
+      } else {
+        toast.success(`${t.settings.coreUpToDate} (${info.currentVersion})`);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Check failed');
+    } finally {
+      setCheckingCore(false);
+    }
+  };
+
+  const handleUpgradeCore = async () => {
+    setUpgradingCore(true);
+    try {
+      const res = await api.coreUpgrade({
+        version: updateInfo?.latestVersion || 'latest',
+        proxy: dlProxy,
+        mirror: dlMirror,
+      });
+      await refreshCore();
+      toast.success(`${t.settings.coreUpgraded}: ${res.newVersion}`);
+      await handleCheckCore();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Upgrade failed');
+    } finally {
+      setUpgradingCore(false);
+    }
+  };
 
   const handleChangeSecret = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -128,6 +181,94 @@ export function SettingsPage({
             <dd className="font-mono font-semibold mt-1">{coreStatus?.coreAddr || '—'}</dd>
           </div>
         </dl>
+      </Card>
+
+      {/* Persisted Concord Core Updater */}
+      <Card className="lg:col-span-2 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+              <ArrowUpCircle className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold">{t.settings.coreUpdateTitle}</h2>
+              <p className="text-xs text-[var(--text-muted)] mt-0.5">{t.settings.coreUpdateDesc}</p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <Button
+              variant="secondary"
+              disabled={checkingCore || upgradingCore}
+              onClick={handleCheckCore}
+            >
+              <RefreshCw className={`w-4 h-4 ${checkingCore ? 'animate-spin' : ''}`} />
+              {t.settings.checkUpdate}
+            </Button>
+            <Button
+              variant="primary"
+              disabled={upgradingCore || checkingCore}
+              onClick={handleUpgradeCore}
+            >
+              <ArrowUpCircle className="w-4 h-4" />
+              {upgradingCore
+                ? t.settings.upgradingCore
+                : updateInfo?.updateAvailable
+                ? `${t.settings.upgradeCore} (${updateInfo.latestVersion})`
+                : t.settings.installLatestCore}
+            </Button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <Input
+            value={dlMirror}
+            onChange={(e) => setDlMirror(e.target.value)}
+            placeholder={t.settings.mirrorPlaceholder}
+            className="font-mono text-xs"
+          />
+          <Input
+            value={dlProxy}
+            onChange={(e) => setDlProxy(e.target.value)}
+            placeholder={t.settings.proxyPlaceholder}
+            className="font-mono text-xs"
+          />
+        </div>
+
+        {updateInfo && (
+          <div className="fl-tonal p-4 space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-mono">
+                <CheckCircle2
+                  className={`w-4 h-4 ${
+                    updateInfo.updateAvailable ? 'text-amber-500' : 'text-emerald-500'
+                  }`}
+                />
+                <span>{updateInfo.currentVersion}</span>
+                <span>→</span>
+                <span className="font-bold">{updateInfo.latestVersion}</span>
+              </div>
+              {updateInfo.releaseUrl && (
+                <a
+                  href={updateInfo.releaseUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-[var(--accent-text)] font-medium hover:underline"
+                >
+                  Release Notes <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
+            </div>
+            <div className="text-[11px] font-mono text-[var(--text-muted)]">
+              {updateInfo.corePath} · {updateInfo.assetName}
+            </div>
+            {updateInfo.releaseNotes && (
+              <pre className="mt-2 max-h-40 overflow-auto text-[11px] font-mono whitespace-pre-wrap text-[var(--text-secondary)] border-t border-[var(--border-subtle)] pt-2">
+                {updateInfo.releaseNotes}
+              </pre>
+            )}
+          </div>
+        )}
       </Card>
 
       {/* Security / Secret */}

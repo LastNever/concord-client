@@ -162,15 +162,17 @@ if [[ "$HAS_SYSTEMD" -eq 1 ]] && systemctl is-active --quiet "$SERVICE_NAME" 2>/
 fi
 
 info "Installing binaries and geodata templates..."
-install -d -m 0755 "$BIN_DIR" "$LIB_DIR" "$SHARE_DIR" "$GEODATA_DIR" "$ENV_DIR"
+install -d -m 0755 "$BIN_DIR" "$LIB_DIR" "$SHARE_DIR" "${SHARE_DIR}/seed" "$GEODATA_DIR" "$ENV_DIR"
 install -m 0755 "${TMP_DIR}/concord-webui" "${BIN_DIR}/concord-webui"
-install -m 0755 "${TMP_DIR}/concord" "${BIN_DIR}/concord"
+install -m 0755 "${TMP_DIR}/concord" "${SHARE_DIR}/seed/concord"
 
 if [[ -f "${TMP_DIR}/libconcord_tsnet.so" ]]; then
+  install -m 0755 "${TMP_DIR}/libconcord_tsnet.so" "${SHARE_DIR}/seed/libconcord_tsnet.so"
   install -m 0755 "${TMP_DIR}/libconcord_tsnet.so" "${LIB_DIR}/libconcord_tsnet.so"
 fi
 
 if [[ -f "${TMP_DIR}/concord-version" ]]; then
+  install -m 0644 "${TMP_DIR}/concord-version" "${SHARE_DIR}/seed/concord-version"
   install -m 0644 "${TMP_DIR}/concord-version" "${SHARE_DIR}/concord-version"
 fi
 
@@ -211,8 +213,9 @@ if [[ -f "$ENV_FILE" ]]; then
   if [[ "$DATA_DIR_EXPLICIT" -eq 1 ]]; then
     upsert_env_key "$ENV_FILE" "CONCORD_DATA_DIR" "$DATA_DIR"
   fi
-  # Ensure native paths are set if missing
-  grep -q "^CONCORD_BIN=" "$ENV_FILE" || printf 'CONCORD_BIN=%s\n' "${BIN_DIR}/concord" >> "$ENV_FILE"
+  # Migrate legacy default CONCORD_BIN so persisted <data_dir>/bin/concord can be upgraded in-panel
+  sed -i '\|^CONCORD_BIN=/usr/local/bin/concord$|d' "$ENV_FILE"
+  grep -q "^CONCORD_SEED_DIR=" "$ENV_FILE" || printf 'CONCORD_SEED_DIR=%s\n' "${SHARE_DIR}/seed" >> "$ENV_FILE"
   grep -q "^CONCORD_GEODATA_DIR=" "$ENV_FILE" || printf 'CONCORD_GEODATA_DIR=%s\n' "$GEODATA_DIR" >> "$ENV_FILE"
   chmod 0600 "$ENV_FILE"
 else
@@ -223,7 +226,7 @@ else
     printf 'CONCORD_WEB_PORT=%s\n' "$local_port"
     printf 'CONCORD_DATA_DIR=%s\n' "$local_data_dir"
     printf 'CONCORD_CORE_ADDR=127.0.0.1:9090\n'
-    printf 'CONCORD_BIN=%s\n' "${BIN_DIR}/concord"
+    printf 'CONCORD_SEED_DIR=%s\n' "${SHARE_DIR}/seed"
     printf 'CONCORD_GEODATA_DIR=%s\n' "$GEODATA_DIR"
     if [[ -n "$WEB_SECRET" ]]; then
       printf 'CONCORD_WEB_SECRET=%s\n' "$WEB_SECRET"
@@ -239,7 +242,7 @@ EFFECTIVE_DATA_DIR="$(grep -E '^CONCORD_DATA_DIR=' "$ENV_FILE" | tail -n1 | cut 
 EFFECTIVE_DATA_DIR="${EFFECTIVE_DATA_DIR:-/var/lib/concord-client}"
 EFFECTIVE_SECRET_SET="$(grep -E '^CONCORD_WEB_SECRET=.+' "$ENV_FILE" >/dev/null 2>&1 && echo 1 || echo 0)"
 
-install -d -m 0755 "${EFFECTIVE_DATA_DIR}/state" "${EFFECTIVE_DATA_DIR}/concord"
+install -d -m 0755 "${EFFECTIVE_DATA_DIR}/bin" "${EFFECTIVE_DATA_DIR}/state" "${EFFECTIVE_DATA_DIR}/concord"
 
 info "Installing systemd unit at ${SERVICE_FILE}..."
 cat > "$SERVICE_FILE" <<EOF

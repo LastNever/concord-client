@@ -1,6 +1,7 @@
 pub mod geodata;
 pub mod signal;
 pub mod tun_cap;
+pub mod updater;
 
 use std::collections::VecDeque;
 use std::fs;
@@ -12,7 +13,6 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
 use tokio::sync::{oneshot, Notify};
 use tracing::{info, warn};
 
@@ -106,9 +106,11 @@ impl CoreManager {
         fs::create_dir_all(&cfg.state_dir)
             .map_err(|e| format!("create state dir: {e}"))?;
 
+        updater::ensure_persisted_core(&cfg);
+
         let internal_secret = load_or_create_core_secret(&cfg.state_dir)?;
         let active_cfg_path = cfg.state_dir.join("active-config.yaml");
-        let concord_ver = detect_concord_version();
+        let concord_ver = detect_concord_version(&cfg);
         let (tun_capable, tun_incapable_reason) = tun_cap::detect_tun_capability();
 
         let http_client = reqwest::Client::builder()
@@ -157,6 +159,15 @@ impl CoreManager {
         &self.cfg.concord_dir
     }
 
+    pub fn config(&self) -> &AppConfig {
+        &self.cfg
+    }
+
+    pub fn set_concord_version(&self, ver: &str) {
+        let mut rt = self.runtime.write().unwrap();
+        rt.concord_ver = ver.to_string();
+    }
+
     pub fn ensure_geodata(&self) {
         if let Some(bundled) = geodata::resolve_bundled_geodata_dir(self.cfg.geodata_dir.as_deref()) {
             geodata::ensure_geodata_from(&bundled, &self.cfg.concord_dir);
@@ -169,11 +180,13 @@ impl CoreManager {
         fs::write(&tmp_path, yaml_content)
             .map_err(|e| format!("create temp config: {e}"))?;
 
-        let concord_bin = self.cfg.concord_bin.clone();
+        let concord_bin = self.cfg.active_core_binary();
         let tmp_path_arg = tmp_path.clone();
 
-        let run_future = Command::new(&concord_bin)
+        let run_future = updater::build_concord_command(&concord_bin)
             .arg("-t")
+            .arg("-d")
+            .arg(&self.cfg.concord_dir)
             .arg("-c")
             .arg(&tmp_path_arg)
             .stdout(Stdio::piped())
@@ -429,7 +442,8 @@ impl CoreManager {
             return Ok(());
         }
 
-        let mut cmd = Command::new(&self.cfg.concord_bin);
+        let bin = self.cfg.active_core_binary();
+        let mut cmd = updater::build_concord_command(&bin);
         cmd.arg("run")
             .arg("-d")
             .arg(&self.cfg.concord_dir)
@@ -837,7 +851,21 @@ fn write_private_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-fn detect_concord_version() -> String {
+fn detect_concord_version(cfg: &AppConfig) -> String {
+    if let Ok(data) = fs::read_to_string(cfg.persisted_version_path()) {
+        let v = data.trim();
+        if !v.is_empty() {
+            return v.to_string();
+        }
+    }
+    if let Some(seed_dir) = &cfg.seed_dir {
+        if let Ok(data) = fs::read_to_string(seed_dir.join("concord-version")) {
+            let v = data.trim();
+            if !v.is_empty() {
+                return v.to_string();
+            }
+        }
+    }
     for path in [
         "/etc/concord-version",
         "/usr/local/share/concord-client/concord-version",
@@ -931,13 +959,15 @@ mod tests {
     fn test_manager(dir: &Path, core_addr: String) -> CoreManager {
         let cfg = AppConfig {
             data_dir: dir.to_path_buf(),
+            bin_dir: dir.join("bin"),
             concord_dir: dir.join("concord"),
             state_dir: dir.join("state"),
+            seed_dir: None,
             listen_addr: ":8080".to_string(),
             web_secret: String::new(),
             web_secret_env: false,
             no_auth: false,
-            concord_bin: "concord".to_string(),
+            concord_bin_override: Some("concord".to_string()),
             core_addr,
             geodata_dir: None,
             version: "test".to_string(),

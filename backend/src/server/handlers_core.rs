@@ -1,8 +1,12 @@
-use axum::extract::State;
+use std::collections::HashMap;
+
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::json;
+
+use crate::core::updater::{check_upstream_update, upgrade_core, CoreUpgradeRequest};
 
 use super::{error_response, AppState};
 
@@ -99,5 +103,28 @@ pub async fn handle_core_reload(State(state): State<AppState>) -> Response {
             })),
         )
             .into_response(),
+    }
+}
+
+pub async fn handle_core_update_check(
+    State(state): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let cur = state.core.status().concord_version;
+    let proxy = q.get("proxy").map(String::as_str).unwrap_or("");
+    let mirror = q.get("mirror").map(String::as_str).unwrap_or("");
+    match check_upstream_update(state.core.config(), &cur, proxy, mirror).await {
+        Ok(info) => Json(info).into_response(),
+        Err(e) => error_response(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+pub async fn handle_core_upgrade(
+    State(state): State<AppState>,
+    Json(req): Json<CoreUpgradeRequest>,
+) -> Response {
+    match upgrade_core(&state.core, state.core.config(), req).await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => error_response(StatusCode::BAD_REQUEST, e),
     }
 }
