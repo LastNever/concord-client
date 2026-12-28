@@ -126,10 +126,8 @@ pub fn ensure_persisted_core(cfg: &AppConfig) {
         match fs::copy(&src.bin, &dst_bin) {
             Ok(_) => {
                 set_executable(&dst_bin);
-                if src.tsnet.is_file() {
-                    if fs::copy(&src.tsnet, &dst_tsnet).is_ok() {
-                        set_executable(&dst_tsnet);
-                    }
+                if src.tsnet.is_file() && fs::copy(&src.tsnet, &dst_tsnet).is_ok() {
+                    set_executable(&dst_tsnet);
                 }
                 if src.ver.is_file() {
                     let _ = fs::copy(&src.ver, &dst_ver);
