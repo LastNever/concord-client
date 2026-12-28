@@ -185,8 +185,6 @@ impl CoreManager {
 
         let run_future = updater::build_concord_command(&concord_bin)
             .arg("-t")
-            .arg("-d")
-            .arg(&self.cfg.concord_dir)
             .arg("-c")
             .arg(&tmp_path_arg)
             .stdout(Stdio::piped())
