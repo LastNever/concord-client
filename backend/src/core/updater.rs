@@ -238,7 +238,7 @@ pub fn build_concord_command(cfg: &AppConfig, binary_path: &Path) -> Command {
             cmd.env("LD_LIBRARY_PATH", &lib_path);
         }
         apply_low_rss_env(&mut cmd);
-        return cmd;
+        cmd
     }
 
     #[cfg(not(target_os = "linux"))]
