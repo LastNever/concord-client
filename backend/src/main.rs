@@ -14,14 +14,25 @@ const APP_VERSION: &str = match option_env!("APP_VERSION") {
     _ => concat!("v", env!("CARGO_PKG_VERSION")),
 };
 
-#[tokio::main]
-async fn main() {
+fn main() {
     tracing_subscriber::fmt()
         .with_target(false)
         .with_level(true)
         .init();
 
     let cfg = AppConfig::load_from_env(APP_VERSION);
+
+    // Lean Tokio runtime (default 2 workers) to keep idle RSS minimal on routers & small devices.
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(cfg.worker_threads)
+        .enable_all()
+        .build()
+        .expect("failed to build tokio runtime");
+
+    rt.block_on(async_main(cfg));
+}
+
+async fn async_main(cfg: AppConfig) {
 
     let st = match Store::new(cfg.state_dir.clone()) {
         Ok(s) => Arc::new(s),
@@ -106,8 +117,8 @@ async fn main() {
     };
 
     info!(
-        "Web UI & Control Plane listening on {} (version={})",
-        cfg.listen_addr, cfg.version
+        "Web UI & Control Plane listening on {} (version={}, workers={})",
+        cfg.listen_addr, cfg.version, cfg.worker_threads
     );
 
     let server_res = axum::serve(listener, app)

@@ -88,8 +88,10 @@ struct GhAsset {
 }
 
 /// Seed `<data_dir>/bin/concord` (and `libconcord_tsnet.so` + `concord-version`) from the image's
-/// bundled seed directory on first boot. Existing persisted binaries are never overwritten, so
-/// in-panel core upgrades survive Docker container recreations and panel upgrades.
+/// bundled seed directory on first boot. Existing runnable persisted binaries are never overwritten,
+/// so in-panel core upgrades survive Docker container recreations and panel upgrades. If an existing
+/// persisted binary is incompatible with the current runtime (e.g. legacy glibc binary after
+/// upgrading to the musl runtime), it is automatically re-seeded from the bundled musl binary.
 pub fn ensure_persisted_core(cfg: &AppConfig) {
     if cfg.concord_bin_override.is_some() {
         return;
@@ -101,10 +103,6 @@ pub fn ensure_persisted_core(cfg: &AppConfig) {
     let dst_bin = cfg.persisted_core_path();
     let dst_tsnet = cfg.persisted_tsnet_path();
     let dst_ver = cfg.persisted_version_path();
-
-    if dst_bin.is_file() {
-        return;
-    }
 
     let seed_candidates: Vec<PathBufPair> = match &cfg.seed_dir {
         Some(dir) => vec![PathBufPair {
@@ -118,6 +116,24 @@ pub fn ensure_persisted_core(cfg: &AppConfig) {
             ver: "/etc/concord-version".into(),
         }],
     };
+
+    if dst_bin.is_file() {
+        if probe_binary_runnable(cfg, &dst_bin) {
+            return;
+        }
+        // Only overwrite an unrunnable persisted core if we have a working seed replacement
+        // (avoids clobbering user binaries on unexpected transient errors or non-Linux tests).
+        let has_working_seed = seed_candidates
+            .iter()
+            .any(|src| src.bin.is_file() && probe_binary_runnable(cfg, &src.bin));
+        if !has_working_seed {
+            return;
+        }
+        warn!(
+            "Existing persisted core at {} is not runnable in this runtime (e.g. glibc -> musl migration); re-seeding from bundled core",
+            dst_bin.display()
+        );
+    }
 
     for src in seed_candidates {
         if !src.bin.is_file() {
@@ -146,22 +162,124 @@ struct PathBufPair {
     ver: std::path::PathBuf,
 }
 
-/// Build a tokio `Command` for `binary_path`, prepending its directory to `LD_LIBRARY_PATH`
-/// so `libconcord_tsnet.so` beside `<data_dir>/bin/concord` loads automatically.
-#[allow(unused_mut)]
-pub fn build_concord_command(binary_path: &Path) -> Command {
-    let mut cmd = Command::new(binary_path);
-    #[cfg(target_os = "linux")]
+#[cfg(target_os = "linux")]
+fn musl_loader_path(cfg: &AppConfig) -> Option<std::path::PathBuf> {
+    if cfg.concord_bin_override.is_some() {
+        return None;
+    }
+    let musl_dir = cfg.musl_dir.as_ref()?;
+    let ld_name = if cfg!(target_arch = "aarch64") {
+        "ld-musl-aarch64.so.1"
+    } else {
+        "ld-musl-x86_64.so.1"
+    };
+    let ld_path = musl_dir.join(ld_name);
+    ld_path.is_file().then_some(ld_path)
+}
+
+#[cfg(target_os = "linux")]
+fn compose_library_path(cfg: &AppConfig, binary_path: &Path) -> String {
+    let mut parts: Vec<String> = Vec::new();
     if let Some(parent) = binary_path.parent() {
-        let mut ld = parent.to_string_lossy().to_string();
-        if let Ok(existing) = std::env::var("LD_LIBRARY_PATH") {
-            if !existing.is_empty() {
-                ld = format!("{ld}:{existing}");
+        let s = parent.to_string_lossy().to_string();
+        if !s.is_empty() {
+            parts.push(s);
+        }
+    }
+    if let Some(musl_dir) = &cfg.musl_dir {
+        let s = musl_dir.to_string_lossy().to_string();
+        if !s.is_empty() && !parts.contains(&s) {
+            parts.push(s);
+        }
+    }
+    if let Ok(existing) = std::env::var("LD_LIBRARY_PATH") {
+        for seg in existing.split(':').filter(|s| !s.is_empty()) {
+            let s = seg.to_string();
+            if !parts.contains(&s) {
+                parts.push(s);
             }
         }
-        cmd.env("LD_LIBRARY_PATH", ld);
     }
-    cmd
+    parts.join(":")
+}
+
+fn apply_low_rss_env(cmd: &mut Command) {
+    if std::env::var("_RJEM_MALLOC_CONF").is_err() {
+        cmd.env(
+            "_RJEM_MALLOC_CONF",
+            "narenas:1,dirty_decay_ms:0,muzzy_decay_ms:0,tcache:false",
+        );
+    }
+}
+
+/// Build a tokio `Command` for `binary_path`.
+/// On Linux, when a self-contained musl runtime (`CONCORD_MUSL_DIR`) is present, launches
+/// `concord` via the bundled `ld-musl-*.so.1` loader so the musl + jemalloc low-RSS core
+/// runs universally across any glibc or musl Linux distro and router without host library deps.
+/// Also configures `--library-path` / `LD_LIBRARY_PATH` so `libconcord_tsnet.so` beside
+/// `<data_dir>/bin/concord` loads automatically.
+#[allow(unused_variables)]
+pub fn build_concord_command(cfg: &AppConfig, binary_path: &Path) -> Command {
+    #[cfg(target_os = "linux")]
+    {
+        let lib_path = compose_library_path(cfg, binary_path);
+        if let Some(ld_path) = musl_loader_path(cfg) {
+            let mut cmd = Command::new(&ld_path);
+            if !lib_path.is_empty() {
+                cmd.arg("--library-path").arg(&lib_path);
+                cmd.env("LD_LIBRARY_PATH", &lib_path);
+            }
+            cmd.arg(binary_path);
+            apply_low_rss_env(&mut cmd);
+            return cmd;
+        }
+        let mut cmd = Command::new(binary_path);
+        if !lib_path.is_empty() {
+            cmd.env("LD_LIBRARY_PATH", &lib_path);
+        }
+        apply_low_rss_env(&mut cmd);
+        return cmd;
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut cmd = Command::new(binary_path);
+        apply_low_rss_env(&mut cmd);
+        cmd
+    }
+}
+
+/// Quick synchronous probe to verify a Concord binary is runnable in the current runtime.
+#[allow(unused_variables)]
+pub fn probe_binary_runnable(cfg: &AppConfig, binary_path: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    let mut cmd = {
+        let lib_path = compose_library_path(cfg, binary_path);
+        if let Some(ld_path) = musl_loader_path(cfg) {
+            let mut c = std::process::Command::new(&ld_path);
+            if !lib_path.is_empty() {
+                c.arg("--library-path").arg(&lib_path);
+                c.env("LD_LIBRARY_PATH", &lib_path);
+            }
+            c.arg(binary_path);
+            c
+        } else {
+            let mut c = std::process::Command::new(binary_path);
+            if !lib_path.is_empty() {
+                c.env("LD_LIBRARY_PATH", &lib_path);
+            }
+            c
+        }
+    };
+    #[cfg(not(target_os = "linux"))]
+    let mut cmd = std::process::Command::new(binary_path);
+
+    cmd.arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }
 
 pub async fn check_upstream_update(
@@ -282,7 +400,7 @@ pub async fn upgrade_core(
 
     let check_out = tokio::time::timeout(
         Duration::from_secs(20),
-        build_concord_command(&staged_bin)
+        build_concord_command(cfg, &staged_bin)
             .arg("-t")
             .arg("-c")
             .arg(&preflight_cfg)
@@ -392,8 +510,8 @@ pub async fn upgrade_core(
 
 fn target_asset_suffix() -> Result<&'static str, String> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("linux", "x86_64") => Ok("-x86_64-unknown-linux-gnu.tar.gz"),
-        ("linux", "aarch64") => Ok("-aarch64-unknown-linux-gnu.tar.gz"),
+        ("linux", "x86_64") => Ok("-x86_64-unknown-linux-musl.tar.gz"),
+        ("linux", "aarch64") => Ok("-aarch64-unknown-linux-musl.tar.gz"),
         (os, arch) => Err(format!(
             "in-panel core upgrade is only supported on Linux amd64/arm64 (current: {os}/{arch})"
         )),
@@ -544,9 +662,9 @@ mod tests {
 
     #[test]
     fn test_sha256_and_version_matching() {
-        let sums = "abcdef0123  concord-v0.1.1.3-x86_64-unknown-linux-gnu.tar.gz\n";
+        let sums = "abcdef0123  concord-v0.1.1.3-x86_64-unknown-linux-musl.tar.gz\n";
         assert_eq!(
-            find_expected_sha256(sums, "concord-v0.1.1.3-x86_64-unknown-linux-gnu.tar.gz"),
+            find_expected_sha256(sums, "concord-v0.1.1.3-x86_64-unknown-linux-musl.tar.gz"),
             Some("abcdef0123".to_string())
         );
         assert!(versions_match("v0.1.1+3", "v0.1.1+3"));

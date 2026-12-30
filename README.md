@@ -33,7 +33,7 @@
 ---
 
 > **项目定位与客户端选择建议**
-> - **适用场景**：`concord-client` 专为**无图形界面的 Linux 服务器、NAS（极空间 / 群晖 / 飞牛 / Unraid）、软路由及家庭实验室**设计，支持 **Docker 单容器** 与 **Linux 原生 systemd** 两种安装途径，通过现代 Web UI 提供完整的局域网共享代理与透明网关能力。
+> - **适用场景**：`concord-client` 专为**无图形界面的 Linux 服务器、NAS（极空间 / 群晖 / 飞牛 / Unraid）、软路由及 OpenWrt / ImmortalWrt 路由器（`amd64` / `arm64`）**设计，支持 **Docker 单容器** 与 **通用 Linux 原生一键安装**（静态 musl、零 glibc 依赖，自动适配 `systemd` / `procd` / `OpenRC`），通过现代 Web UI 提供完整的局域网共享代理与透明网关能力。
 > - **桌面与移动端**：Windows、macOS、Linux 桌面系统及 Android 手机，请优先使用 Concord 官方配套图形客户端 **[FlClash (`concord-net/FlClash`)](https://github.com/concord-net/FlClash)**，具备原生系统代理、托盘与移动 VPN 集成体验。
 
 ## 界面预览
@@ -65,7 +65,7 @@
 
 ## 核心特性
 
-- **全栈 Rust · 极致轻量**：Rust 代理核心（内置官方 `concord-net/concord` 最新 Release 及 `libconcord_tsnet.so`，严格 SHA256 校验）+ Rust 单二进制控制面 `concord-webui`（内嵌前端 SPA，零外部运行时依赖，低内存占用）。
+- **全栈 Rust · 极致轻量**：Rust 代理核心（内置官方 `concord-net/concord` musl + jemalloc 低内存版及 `libconcord_tsnet.so`，严格 SHA256 校验）+ 静态 Rust musl 单二进制控制面 `concord-webui`（内嵌前端 SPA，自包含 musl 运行时，零 glibc 版本限制，日常内存 ~30 MiB）。
 - **预置 Geodata 开箱即用**：内置官方 `MetaCubeX/meta-rules-dat`（`GeoSite.dat`、`Country.mmdb`、`ASN.mmdb`），首次启动自动补齐到运行目录（不覆盖已有文件），受限网络环境导入 `GEOSITE`/`GEOIP` 订阅也能秒级生效。
 - **可靠的生命周期与配置体检**：控制面统一管理 Concord 子进程启停、同步 REST API 热重载（透传真实核心错误）与 `SIGHUP` 回退、异常崩溃指数退避重启、定时订阅更新及 TUN/`NET_ADMIN` 能力探测；每次应用前自动执行 `concord -t` 预检，校验失败自动回滚并展示结构化警告。
 - **仿 FlClash 现代 Web UI**：响应式导航 + 顶部毛玻璃状态条、浅色/深色/跟随系统主题、中英双语切换，覆盖仪表盘、代理、配置、覆写、MITM、连接、规则（支持单条启停与命中统计）、实时日志与一键备份恢复。
@@ -81,7 +81,7 @@ flowchart LR
     Browser["浏览器 / 手机 Web UI"] -->|HTTP & WS :8080<br/>Cookie / Bearer Auth| Control["Rust 控制面<br/>concord-webui"]
     LAN["局域网设备 / 网关流量"] -->|HTTP/SOCKS5 :7890<br/>或 TUN + DNS :53| Core["Concord Rust 核心<br/>concord run"]
 
-    subgraph Runtime["concord-client（Docker 单容器 或 Linux systemd）"]
+    subgraph Runtime["concord-client（Docker 单容器 或 通用 Linux / 路由器原生）"]
         Control -->|embedded SPA| UI["React FlClash UI"]
         Control -->|"/api/clash/* 反代<br/>自动注入内部 Secret"| Core
         Control -->|"concord -t 预检<br/>REST / SIGHUP 热重载"| Core
@@ -99,13 +99,13 @@ flowchart LR
 1. **Web 面板只有 2 种配置预设**（仅修改 Concord 配置覆写，无法动态授予系统或容器网络特权）：
    - **「局域网共享代理」**：开启 `allow-lan` + `7890` 混合端口并强制关闭 TUN，终端手动配置 HTTP/SOCKS5 代理。
    - **「旁路由透明网关」**：启用内置 Rust TUN + `0.0.0.0:53` Fake-IP DNS + 防环路私网路由排除，终端只需将默认网关与 DNS 指向网关 IP。
-2. **安装途径有 2 种**：**Docker** 与 **Linux 原生（systemd）**。
+2. **安装途径有 2 种**：**Docker** 与 **通用 Linux / 路由器原生**（零 glibc 依赖，自动适配 `systemd` / `procd` / `OpenRC`）。
 3. **根据你的设备角色，共有 3 种部署环境情况**（启动参数与前置条件不同）：
 
-| 环境情况 | 适用设备 | 途径一：Docker 启动方式 | 途径二：Linux 原生（systemd） | 宿主机前置条件 | Web 面板点击预设 |
+| 环境情况 | 适用设备 | 途径一：Docker 启动方式 | 途径二：通用 Linux / 路由器原生 | 宿主机前置条件 | Web 面板点击预设 |
 | --- | --- | --- | --- | --- | --- |
-| **情况 1：局域网共享代理** | 普通 NAS / 服务器 / VPS（不改路由器拓扑） | 默认桥接 [`docker-compose.yml`](docker-compose.yml)（无需特权、无需 `/dev/net/tun`） | [`install.sh`](#1-一键安装--升级) 一键安装 | 无 | **局域网共享代理** |
-| **情况 2：独立设备直接做透明网关**<br/>*(无需虚拟 IP / macvlan)* | 独立软路由 / 专用旁路由小主机 / 独立 Linux 虚拟机（本身已有独立局域网 IP） | [`examples/docker-compose.gateway-host.yml`](examples/docker-compose.gateway-host.yml)（`network_mode: host` + `NET_ADMIN` + `/dev/net/tun`） | [`install.sh`](#1-一键安装--升级) 一键安装（systemd 以 root 运行，天生具备 `NET_ADMIN` 与 `/dev/net/tun`） | 宿主机开启 `net.ipv4.ip_forward=1`，并确保宿主机 **53 端口未被占用** | **旁路由透明网关** |
+| **情况 1：局域网共享代理** | 普通 NAS / 服务器 / VPS / 路由器（不改拓扑） | 默认桥接 [`docker-compose.yml`](docker-compose.yml)（无需特权、无需 `/dev/net/tun`） | [`install.sh`](#1-一键安装--升级) 一键安装 | 无 | **局域网共享代理** |
+| **情况 2：独立设备直接做透明网关**<br/>*(无需虚拟 IP / macvlan)* | 独立软路由 / OpenWrt 路由器 / 专用旁路由小主机 / 独立 Linux 虚拟机（本身已有独立局域网 IP） | [`examples/docker-compose.gateway-host.yml`](examples/docker-compose.gateway-host.yml)（`network_mode: host` + `NET_ADMIN` + `/dev/net/tun`） | [`install.sh`](#1-一键安装--升级) 一键安装（以 root 运行，自动适配 `systemd` / `procd` / `OpenRC`） | 宿主机开启 `net.ipv4.ip_forward=1`、具备 `/dev/net/tun`，并确保 **53 端口未被占用** | **旁路由透明网关** |
 | **情况 3：共用主机用虚拟 IP 做透明网关** | 主力 NAS / 同时跑其他服务的 Linux 主机（不干扰宿主机网络与 53 端口） | [`examples/docker-compose.gateway.yml`](examples/docker-compose.gateway.yml)（`macvlan` 独立虚拟 IP + `NET_ADMIN` + `/dev/net/tun` + 容器内 `sysctls` 隔离） | 不推荐原生直装（请用左侧 Docker `macvlan` 隔离） | 规划 1 个局域网空闲静态 IP 与宿主机物理网卡名 | **旁路由透明网关** |
 
 ---
@@ -291,88 +291,103 @@ networks:
 
 ---
 
-## 途径二：Linux 原生部署（systemd，无 Docker）
+## 途径二：通用 Linux / 路由器原生部署（零 Docker · 零 glibc 依赖）
 
-适合不想安装 Docker 的轻量 VPS、树莓派、Debian/Ubuntu 服务器、独立软路由或独立 Linux 虚拟机（支持 `x86_64/amd64` 与 `aarch64/arm64`，需要 `systemd` 及 glibc ≥ 2.39）。单包内已预置 `concord-webui`、`concord`、`libconcord_tsnet.so` 与全套 Geodata，一次下载校验即可运行。
+采用与 [`concord-server`](https://github.com/LastNever/concord-server) 一致的 **静态 Rust musl 控制面 + 自包含 musl 运行时 + jemalloc 低内存核心** 方案，彻底摆脱宿主 glibc 版本限制：
+
+- **支持系统**：Debian 11–13、Ubuntu 20.04–24.04、Alpine、Rocky / Alma、Armbian、**OpenWrt / ImmortalWrt 路由器**等任意 `x86_64 (amd64)` / `aarch64 (arm64)` Linux 设备。
+- **自动适配 Init**：一键脚本为纯 POSIX `sh`（无需 `bash`），自动识别 **`systemd` / OpenWrt `procd` / Alpine `OpenRC`** 并自动回退 `curl` / `wget` / `uclient-fetch`。
+- **空间与内存门槛**：常态内存 ~30 MiB（峰值 ~50–60 MiB，建议路由器 ≥ 256 MB RAM）；原生安装不留双份 seed 冗余，默认占 ~84 MB，路由器加 `--lite` 仅需 **~57 MB**（或用 `--data-dir` 指向 U 盘/TF 卡）。
 
 ### 1. 一键安装 / 升级
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/LastNever/concord-client/main/scripts/install.sh | sudo bash
+```sh
+# 通用 Linux（Debian / Ubuntu / Alpine / Armbian / 软路由）
+curl -fsSL https://raw.githubusercontent.com/LastNever/concord-client/main/scripts/install.sh | sudo sh
+
+# OpenWrt / ImmortalWrt（root 用户、无 sudo 或无 curl 时同样适用）
+wget -qO- https://raw.githubusercontent.com/LastNever/concord-client/main/scripts/install.sh | sh
 ```
 
-支持可选参数自定义端口、密码、数据目录或下载代理（重复执行同一命令即可平滑升级，自动保留 `/etc/concord-client/env` 与 `/var/lib/concord-client/` 数据）：
+支持可选参数自定义端口、密码、精简模式、数据目录（例如路由器外接 U 盘）或下载代理；重复执行同一命令即可平滑升级，自动保留 `/etc/concord-client/env`、数据目录及面板内升级过的兼容核心：
 
-```bash
-# 示例：自定义端口与 Web UI 密码
+```sh
+# 路由器精简安装（跳过 18MB tsnet 库与 8.7MB ASN 库，省 ~27MB 闪存）
 curl -fsSL https://raw.githubusercontent.com/LastNever/concord-client/main/scripts/install.sh | \
-  sudo bash -s -- --port 8080 --secret "your-strong-secret"
+  sh -s -- --lite
 
-# 示例：通过本地代理或镜像加速下载
+# 将核心与数据放到路由器外接 U 盘 / TF 卡（机身闪存仅占 ~7.3MB）
 curl -fsSL https://raw.githubusercontent.com/LastNever/concord-client/main/scripts/install.sh | \
-  sudo bash -s -- --proxy http://127.0.0.1:7890
+  sh -s -- --lite --data-dir /mnt/sda1/concord-client
+
+# 自定义端口、密码或走代理 / 镜像下载
+curl -fsSL https://raw.githubusercontent.com/LastNever/concord-client/main/scripts/install.sh | \
+  sudo sh -s -- --port 8080 --secret "your-strong-secret" --proxy http://127.0.0.1:7890
 ```
 
 安装目录独立集中，便于管理：
-- 二进制与资源：`/usr/local/bin/concord-webui`、`/usr/local/bin/concord`、`/usr/local/lib/concord-client/`、`/usr/local/share/concord-client/geodata/`
+- 二进制与命令：`/usr/local/bin/concord-webui`、`/usr/local/bin/concord-client`、`/usr/local/bin/concord-client-uninstall`（OpenWrt 下自动软链到 `/usr/bin/`）
+- 自包含 musl 运行时：`/usr/local/lib/concord-client/musl/`（~2.5 MB）
 - 配置文件：`/etc/concord-client/env`（权限 `600`）
-- 数据目录：`/var/lib/concord-client/`（下含 `state/` 与 `concord/`）
-- systemd 服务：`/etc/systemd/system/concord-client.service`
+- 数据与核心目录：`/var/lib/concord-client/`（下含 `bin/`、`state/`、`concord/`，可通过 `--data-dir` 自定义）
+- 服务定义：`/etc/systemd/system/concord-client.service`（systemd）或 `/etc/init.d/concord-client`（OpenWrt procd / Alpine OpenRC）
 
-### 2. 在独立软路由 / Linux 虚拟机上直接启用透明网关（无需虚拟 IP）
+### 2. 在独立软路由 / OpenWrt / Linux 虚拟机上直接启用透明网关（无需虚拟 IP）
 
-`concord-client.service` 默认以 `root` 运行，原生环境已具备 `NET_ADMIN` 权限与 `/dev/net/tun` 设备：
+原生服务以 `root` 运行，天生具备 `NET_ADMIN` 权限：
 
-- **仅做局域网共享代理（情况 1）**：安装完成后直接打开 `http://<主机IP>:8080`，在面板点击 **「局域网共享代理」** 即可。
-- **独立软路由 / 专用旁路由 / 独立 Linux 虚拟机直接做透明网关（情况 2）**：无需 Docker，也无需配置虚拟 IP / `macvlan`，只需确认以下两项宿主机前置条件：
-  1. **开启 IPv4 转发**：
-     ```bash
+- **仅做局域网共享代理（情况 1）**：安装完成后直接打开 `http://<设备IP>:8080`，在面板点击 **「局域网共享代理」** 即可。
+- **独立软路由 / 专用旁路由 / 独立 Linux 虚拟机直接做透明网关（情况 2）**：无需 Docker，也无需配置虚拟 IP / `macvlan`，只需确认以下前置条件：
+  1. **确认 TUN 设备可用**：若在 OpenWrt 上缺少 `/dev/net/tun`，执行 `opkg update && opkg install kmod-tun`。
+  2. **开启 IPv4 转发**（普通 Linux 软路由）：
+     ```sh
      sudo sysctl -w net.ipv4.ip_forward=1
      echo "net.ipv4.ip_forward = 1" | sudo tee /etc/sysctl.d/99-concord-forward.conf
      ```
-  2. **确认宿主机 53 端口未被占用**：
-     ```bash
-     sudo ss -tulnp | grep ':53 '
-     ```
-     如被 `systemd-resolved` 占用，在 `/etc/systemd/resolved.conf` 设置 `DNSStubListener=no` 后重启 `systemd-resolved`。
-  完成上述两步后，进入 Web UI 导入订阅并直接点击 **「旁路由透明网关」** 即可生效。
+  3. **确认 53 端口未被占用**：
+     - Debian/Ubuntu 若被 `systemd-resolved` 占用，在 `/etc/systemd/resolved.conf` 设置 `DNSStubListener=no` 后重启 `systemd-resolved`。
+     - OpenWrt 若将主路由直接做透明网关，需释放 `dnsmasq` 对 53 端口的占用（或让 `dnsmasq` 将上游转发到 Concord DNS 端口）。
+  完成后进入 Web UI 导入订阅并直接点击 **「旁路由透明网关」** 即可生效。
 
 > 若当前主机是同时运行多个业务服务的主力 NAS / 共用 Linux 服务器（情况 3），建议使用 [Docker `macvlan` 虚拟 IP 隔离部署](#情况-3主力-nas--共用宿主机--虚拟-ip-透明网关macvlan-隔离)，避免占用宿主机 53 端口与路由表。
 
-### 3. 常用运维命令
+### 3. 常用运维命令（统一 CLI，跨 systemd / procd / OpenRC）
 
-```bash
-# 查看运行状态
-sudo systemctl status concord-client
+安装后可直接使用统一的 `concord-client` 命令，无需记忆不同系统的服务命令：
 
-# 启动 / 停止 / 重启服务
-sudo systemctl restart concord-client
-sudo systemctl stop concord-client
+```sh
+# 查看面板地址、核心版本、健康状态与路径
+concord-client info
 
-# 查看实时日志
-sudo journalctl -u concord-client -f
+# 查看状态 / 重启 / 停止
+concord-client status
+concord-client restart
+concord-client stop
 
-# 查看自动生成的初始密码（未指定 --secret 时）
-sudo cat /var/lib/concord-client/state/web_secret
+# 查看实时日志（自动调用 journalctl / logread / openrc log）
+concord-client logs
 
-# 修改监听端口、密码等环境变量后重启生效
-sudo nano /etc/concord-client/env
-sudo systemctl restart concord-client
+# 查看当前 Web UI 登录密码
+concord-client secret
+
+# 一键平滑升级（保留配置与数据）
+concord-client upgrade
 ```
 
 ### 4. 一键干净卸载（零残留）
 
-默认彻底停止服务与子进程，并删除全部二进制、systemd 单元、配置与数据目录，最后自动自检确认零残留：
+默认彻底停止服务与子进程，自动清理 systemd / procd / OpenRC 服务、二进制、musl 运行时、配置与数据目录，最后自动自检确认零残留：
 
-```bash
-# 方式一：直接运行安装时生成的本地卸载命令
-sudo concord-client-uninstall
+```sh
+# 方式一：本地卸载命令
+sudo concord-client uninstall
+# 或直接执行：sudo concord-client-uninstall
 
-# 如需保留配置与数据（/etc/concord-client 与 /var/lib/concord-client）
-sudo concord-client-uninstall --keep-data
+# 如需保留配置与数据（/etc/concord-client 与数据目录）
+sudo concord-client uninstall --keep-data
 
 # 方式二：远程一键彻底卸载
-curl -fsSL https://raw.githubusercontent.com/LastNever/concord-client/main/scripts/uninstall.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/LastNever/concord-client/main/scripts/uninstall.sh | sudo sh
 ```
 
 ---
@@ -430,6 +445,8 @@ curl -fsSL https://raw.githubusercontent.com/LastNever/concord-client/main/scrip
 | `CONCORD_NO_AUTH` | `false` | 设为 `true` 可关闭登录鉴权（**仅建议在可信隔离内网使用**） |
 | `CONCORD_DATA_DIR` | Docker `/data` · 原生 `/var/lib/concord-client` | 数据持久化根目录 |
 | `CONCORD_CORE_ADDR` | `127.0.0.1:9090` | Concord 内部 Clash REST/WS 控制器地址（由 Rust 控制面反代，无需对外暴露） |
+| `CONCORD_WEB_WORKERS` | `2` | 控制面 Tokio 工作线程数（范围 `1..=16`，默认 `2` 以保持低内存占用） |
+| `CONCORD_MUSL_DIR` | `/usr/local/lib/concord-client/musl` | 原生安装自包含 musl 运行时目录（存在时自动通过 `ld-musl` 启动核心，零 glibc 依赖） |
 | `TZ` | `Asia/Shanghai` | 时区设置 |
 
 ### 端口说明

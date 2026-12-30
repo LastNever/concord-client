@@ -183,7 +183,7 @@ impl CoreManager {
         let concord_bin = self.cfg.active_core_binary();
         let tmp_path_arg = tmp_path.clone();
 
-        let run_future = updater::build_concord_command(&concord_bin)
+        let run_future = updater::build_concord_command(&self.cfg, &concord_bin)
             .arg("-t")
             .arg("-c")
             .arg(&tmp_path_arg)
@@ -441,7 +441,7 @@ impl CoreManager {
         }
 
         let bin = self.cfg.active_core_binary();
-        let mut cmd = updater::build_concord_command(&bin);
+        let mut cmd = updater::build_concord_command(&self.cfg, &bin);
         cmd.arg("run")
             .arg("-d")
             .arg(&self.cfg.concord_dir)
@@ -961,6 +961,7 @@ mod tests {
             concord_dir: dir.join("concord"),
             state_dir: dir.join("state"),
             seed_dir: None,
+            musl_dir: None,
             listen_addr: ":8080".to_string(),
             web_secret: String::new(),
             web_secret_env: false,
@@ -968,6 +969,7 @@ mod tests {
             concord_bin_override: Some("concord".to_string()),
             core_addr,
             geodata_dir: None,
+            worker_threads: 2,
             version: "test".to_string(),
         };
         let st = Arc::new(Store::new(cfg.state_dir.clone()).unwrap());

@@ -207,6 +207,7 @@ mod tests {
             concord_dir: dir.path().join("concord"),
             state_dir: dir.path().join("state"),
             seed_dir: None,
+            musl_dir: None,
             listen_addr: ":8080".to_string(),
             web_secret: "test-secret-123".to_string(),
             web_secret_env: true,
@@ -214,6 +215,7 @@ mod tests {
             concord_bin_override: Some("nonexistent-concord-bin".to_string()),
             core_addr: clash_addr.to_string(),
             geodata_dir: None,
+            worker_threads: 2,
             version: "test".to_string(),
         };
         let st = Arc::new(Store::new(cfg.state_dir.clone()).unwrap());

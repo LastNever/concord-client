@@ -33,7 +33,7 @@
 ---
 
 > **Target Use Cases & Desktop Recommendation**
-> - **Built for Headless Environments**: `concord-client` is tailored for **headless Linux servers, NAS appliances (ZSpace, Synology, Unraid, TrueNAS), soft routers, and homelabs**, available as both an **all-in-one Docker image** and a **native Linux systemd package** managed through a modern Web UI.
+> - **Built for Headless Environments**: `concord-client` is tailored for **headless Linux servers, NAS appliances (ZSpace, Synology, Unraid, TrueNAS), soft routers, and OpenWrt/ImmortalWrt routers (`amd64` / `arm64`)**, available as both an **all-in-one Docker image** and a **universal zero-glibc native installer** (`systemd` / `procd` / `OpenRC`) managed through a modern Web UI.
 > - **Desktop & Mobile OS**: On Windows, macOS, desktop Linux, and Android, please use the official companion GUI client **[FlClash (`concord-net/FlClash`)](https://github.com/concord-net/FlClash)** for native desktop/mobile integration.
 
 ## Screenshots
@@ -81,7 +81,7 @@ flowchart LR
     Browser["Browser / Mobile Web UI"] -->|HTTP & WS :8080<br/>Cookie / Bearer Auth| Control["Rust Control Plane<br/>concord-webui"]
     LAN["LAN Clients / Gateway Traffic"] -->|HTTP/SOCKS5 :7890<br/>or TUN + DNS :53| Core["Concord Rust Core<br/>concord run"]
 
-    subgraph Runtime["concord-client (Docker Container or Linux systemd)"]
+    subgraph Runtime["concord-client (Docker Container or Universal Linux / Router Native)"]
         Control -->|embedded SPA| UI["React FlClash UI"]
         Control -->|"/api/clash/* Reverse Proxy<br/>Injects Internal Secret"| Core
         Control -->|"concord -t Precheck<br/>REST / SIGHUP Reload"| Core
@@ -99,13 +99,13 @@ Before deploying, keep this simple **3-layer model** in mind:
 1. **The Web UI has only 2 configuration presets** (they only edit Concord YAML overrides and cannot dynamically grant OS or container network privileges):
    - **LAN Shared Proxy**: enables `allow-lan` + mixed port `7890` and forces TUN off; clients manually configure an HTTP/SOCKS5 proxy.
    - **Transparent Gateway**: enables built-in Rust TUN + `0.0.0.0:53` Fake-IP DNS + anti-loop private route exclusions; LAN devices simply point their Default Gateway & DNS to the gateway IP.
-2. **There are 2 installation methods**: **Docker** and **Native Linux (`systemd`)**.
+2. **There are 2 installation methods**: **Docker** and **Universal Native Linux / Router** (zero glibc deps, auto-detects `systemd` / `procd` / `OpenRC`).
 3. **Depending on your machine's role, there are 3 deployment environments** (with different launch parameters and host prerequisites):
 
-| Environment | Target Machine | Method 1: Docker | Method 2: Native Linux (`systemd`) | Host Prerequisites | Web UI Preset |
+| Environment | Target Machine | Method 1: Docker | Method 2: Universal Native Linux / Router | Host Prerequisites | Web UI Preset |
 | --- | --- | --- | --- | --- | --- |
-| **Case 1: LAN Shared Proxy** | General NAS / server / VPS (no router changes) | Default bridge [`docker-compose.yml`](docker-compose.yml) (unprivileged, no `/dev/net/tun`) | One-line [`install.sh`](#1-one-line-install--upgrade) | None | **LAN Shared Proxy** |
-| **Case 2: Dedicated Machine as Transparent Gateway**<br/>*(No virtual IP / macvlan needed)* | Dedicated soft router / side-router mini-PC / standalone Linux VM (already has its own LAN IP) | [`examples/docker-compose.gateway-host.yml`](examples/docker-compose.gateway-host.yml) (`network_mode: host` + `NET_ADMIN` + `/dev/net/tun`) | One-line [`install.sh`](#1-one-line-install--upgrade) (`systemd` runs as root with `NET_ADMIN` & `/dev/net/tun`) | Enable host `net.ipv4.ip_forward=1` and ensure host **port 53 is free** | **Transparent Gateway** |
+| **Case 1: LAN Shared Proxy** | General NAS / server / VPS / router (no topology changes) | Default bridge [`docker-compose.yml`](docker-compose.yml) (unprivileged, no `/dev/net/tun`) | One-line [`install.sh`](#1-one-line-install--upgrade) | None | **LAN Shared Proxy** |
+| **Case 2: Dedicated Machine as Transparent Gateway**<br/>*(No virtual IP / macvlan needed)* | Dedicated soft router / OpenWrt router / side-router mini-PC / standalone Linux VM | [`examples/docker-compose.gateway-host.yml`](examples/docker-compose.gateway-host.yml) (`network_mode: host` + `NET_ADMIN` + `/dev/net/tun`) | One-line [`install.sh`](#1-one-line-install--upgrade) (runs as root under `systemd` / `procd` / `OpenRC`) | Enable `net.ipv4.ip_forward=1`, ensure `/dev/net/tun` exists, and keep **port 53 free** | **Transparent Gateway** |
 | **Case 3: Shared Host as Transparent Gateway via Virtual IP** | Multi-purpose NAS / Linux host running other services (no conflict with host network or port 53) | [`examples/docker-compose.gateway.yml`](examples/docker-compose.gateway.yml) (`macvlan` dedicated IP + `NET_ADMIN` + `/dev/net/tun` + isolated in-container `sysctls`) | Not recommended natively (use Docker `macvlan` isolation instead) | Reserve 1 unused static LAN IP and identify host physical NIC | **Transparent Gateway** |
 
 ---
@@ -292,88 +292,101 @@ Open `http://<HOST-IP>:3030` (or `http://192.168.1.2:8080` from another LAN devi
 
 ---
 
-## Method 2: Native Linux Deployment (`systemd`, No Docker)
+## Method 2: Universal Native Linux & Router Deployment (No Docker, Zero glibc Deps)
 
-Ideal for lightweight VPS hosts, Raspberry Pi, Debian/Ubuntu servers, dedicated soft routers, or standalone Linux VMs without Docker (`x86_64/amd64` and `aarch64/arm64`, `systemd`, glibc ≥ 2.39). Each release archive bundles `concord-webui`, `concord`, `libconcord_tsnet.so`, and MetaCubeX geodata in a single SHA256-verified tarball.
+Built on the same **static Rust musl control plane + self-contained musl runtime + jemalloc low-RSS core** architecture as [`concord-server`](https://github.com/LastNever/concord-server), eliminating host glibc version constraints:
+
+- **Supported Systems**: Debian 11–13, Ubuntu 20.04–24.04, Alpine, Rocky/Alma, Armbian, and **OpenWrt / ImmortalWrt routers** (`x86_64/amd64` and `aarch64/arm64`).
+- **Auto-Detected Init**: Pure POSIX `sh` installer (no `bash` required), automatically detects **`systemd`, OpenWrt `procd`, or Alpine `OpenRC`**, and supports `curl`, `wget`, or `uclient-fetch`.
+- **Low Footprint**: ~30 MiB steady RSS (~50–60 MiB reload peak; ≥ 256 MB RAM recommended on routers). Native install avoids duplicate seed copies (~84 MB default, or **~57 MB** with `--lite`; use `--data-dir` to place data on USB/TF storage).
 
 ### 1. One-Line Install / Upgrade
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/LastNever/concord-client/main/scripts/install.sh | sudo bash
+```sh
+# Standard Linux (Debian / Ubuntu / Alpine / Armbian / soft routers)
+curl -fsSL https://raw.githubusercontent.com/LastNever/concord-client/main/scripts/install.sh | sudo sh
+
+# OpenWrt / ImmortalWrt (root without sudo or curl)
+wget -qO- https://raw.githubusercontent.com/LastNever/concord-client/main/scripts/install.sh | sh
 ```
 
-Optional flags customize port, secret, data directory, or download proxy (re-running upgrades binaries smoothly while preserving `/etc/concord-client/env` and `/var/lib/concord-client/`):
+Optional flags customize port, secret, flash-saving `--lite` mode, data directory (e.g. external USB storage on routers), or download proxy (re-running upgrades smoothly while preserving `/etc/concord-client/env`, data, and any compatible in-panel upgraded core):
 
-```bash
-# Custom port and Web UI secret
+```sh
+# Router flash-saving mode (skips 18MB libconcord_tsnet.so & 8.7MB ASN.mmdb, saves ~27MB)
 curl -fsSL https://raw.githubusercontent.com/LastNever/concord-client/main/scripts/install.sh | \
-  sudo bash -s -- --port 8080 --secret "your-strong-secret"
+  sh -s -- --lite
 
-# Download through an HTTP/SOCKS5 proxy
+# Store core & data on router USB/TF storage (only ~7.3MB on internal flash)
 curl -fsSL https://raw.githubusercontent.com/LastNever/concord-client/main/scripts/install.sh | \
-  sudo bash -s -- --proxy http://127.0.0.1:7890
+  sh -s -- --lite --data-dir /mnt/sda1/concord-client
+
+# Custom port, secret, or proxy
+curl -fsSL https://raw.githubusercontent.com/LastNever/concord-client/main/scripts/install.sh | \
+  sudo sh -s -- --port 8080 --secret "your-strong-secret" --proxy http://127.0.0.1:7890
 ```
 
 Installed layout (clean & self-contained):
-- Binaries & assets: `/usr/local/bin/concord-webui`, `/usr/local/bin/concord`, `/usr/local/lib/concord-client/`, `/usr/local/share/concord-client/geodata/`
+- Binaries & CLI: `/usr/local/bin/concord-webui`, `/usr/local/bin/concord-client`, `/usr/local/bin/concord-client-uninstall` (symlinked into `/usr/bin/` on OpenWrt)
+- Self-contained musl runtime: `/usr/local/lib/concord-client/musl/` (~2.5 MB)
 - Environment config: `/etc/concord-client/env` (mode `600`)
-- Persistent data: `/var/lib/concord-client/` (`state/` and `concord/`)
-- systemd unit: `/etc/systemd/system/concord-client.service`
+- Persistent data & core: `/var/lib/concord-client/` (`bin/`, `state/`, `concord/`, customizable via `--data-dir`)
+- Service unit: `/etc/systemd/system/concord-client.service` (systemd) or `/etc/init.d/concord-client` (OpenWrt procd / OpenRC)
 
-### 2. Direct Transparent Gateway on Soft Routers / Standalone Linux VMs (No Virtual IP Needed)
+### 2. Direct Transparent Gateway on Soft Routers / OpenWrt / Standalone Linux VMs
 
-Because `concord-client.service` runs as `root` under `systemd`, it already has `CAP_NET_ADMIN` and access to `/dev/net/tun`:
+Because the native service runs as `root`, it already has `CAP_NET_ADMIN`:
 
 - **LAN Shared Proxy only (Case 1)**: Open `http://<HOST-IP>:8080` right after installation and click **LAN Shared Proxy**.
-- **Dedicated Soft Router / Side-Router / Standalone Linux VM (Case 2)**: No Docker and no `macvlan` virtual IP required — just ensure two host prerequisites:
-  1. **Enable IPv4 forwarding**:
-     ```bash
+- **Dedicated Soft Router / Side-Router / Standalone Linux VM (Case 2)**: No Docker and no `macvlan` virtual IP required — verify prerequisites:
+  1. **Verify TUN device**: On OpenWrt, if `/dev/net/tun` is missing, run `opkg update && opkg install kmod-tun`.
+  2. **Enable IPv4 forwarding** (standard Linux hosts):
+     ```sh
      sudo sysctl -w net.ipv4.ip_forward=1
      echo "net.ipv4.ip_forward = 1" | sudo tee /etc/sysctl.d/99-concord-forward.conf
      ```
-  2. **Ensure host port 53 is free**:
-     ```bash
-     sudo ss -tulnp | grep ':53 '
-     ```
-     If `systemd-resolved` binds `127.0.0.53:53`, set `DNSStubListener=no` in `/etc/systemd/resolved.conf` and restart `systemd-resolved`.
+  3. **Ensure port 53 is free**:
+     - On Debian/Ubuntu with `systemd-resolved`, set `DNSStubListener=no` in `/etc/systemd/resolved.conf` and restart `systemd-resolved`.
+     - On OpenWrt main routers, adjust `dnsmasq` so port 53 does not conflict (or forward `dnsmasq` upstream to Concord DNS).
   Then open the Web UI, import your profile, and click **Transparent Gateway** directly.
 
 > On a shared NAS or multi-purpose host running other services (Case 3), prefer [Docker `macvlan` virtual IP isolation](#case-3-shared-nas--multi-purpose-host--virtual-ip-transparent-gateway-macvlan-isolation) so host port 53 and routing tables stay isolated.
 
-### 3. Service Management
+### 3. Service Management (Unified CLI across systemd / procd / OpenRC)
 
-```bash
-# Check status
-sudo systemctl status concord-client
+```sh
+# Show Web UI URL, core version, health & paths
+concord-client info
 
-# Restart / stop
-sudo systemctl restart concord-client
-sudo systemctl stop concord-client
+# Status / restart / stop
+concord-client status
+concord-client restart
+concord-client stop
 
-# Follow live logs
-sudo journalctl -u concord-client -f
+# Follow live logs (auto-dispatches journalctl / logread / openrc log)
+concord-client logs
 
-# Read auto-generated secret (when --secret was not specified)
-sudo cat /var/lib/concord-client/state/web_secret
+# Show current Web UI login secret
+concord-client secret
 
-# Edit configuration and reload
-sudo nano /etc/concord-client/env
-sudo systemctl restart concord-client
+# Smooth in-place upgrade (preserves config & data)
+concord-client upgrade
 ```
 
 ### 4. Clean Zero-Residue Uninstall
 
-Stops the service and child processes, removes the systemd unit, binaries, libraries, shared geodata, config, and data directory, then verifies zero leftovers:
+Stops the service and child processes, removes the service unit (`systemd` / `procd` / `OpenRC`), binaries, musl runtime, config, and data directory, then verifies zero leftovers:
 
-```bash
+```sh
 # Option 1: Installed local command
-sudo concord-client-uninstall
+sudo concord-client uninstall
+# Or: sudo concord-client-uninstall
 
-# Keep config & data (/etc/concord-client and /var/lib/concord-client)
-sudo concord-client-uninstall --keep-data
+# Keep config & data (/etc/concord-client and data dir)
+sudo concord-client uninstall --keep-data
 
 # Option 2: Remote one-liner
-curl -fsSL https://raw.githubusercontent.com/LastNever/concord-client/main/scripts/uninstall.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/LastNever/concord-client/main/scripts/uninstall.sh | sudo sh
 ```
 
 ---
@@ -431,6 +444,8 @@ The default **Transparent Gateway** preset keeps `network.ipv6: false` and `dns.
 | `CONCORD_NO_AUTH` | `false` | Set `true` to disable Web UI login (**trusted isolated LAN only**) |
 | `CONCORD_DATA_DIR` | Docker `/data` · Native `/var/lib/concord-client` | Persistent root directory |
 | `CONCORD_CORE_ADDR` | `127.0.0.1:9090` | Internal Concord Clash controller address (proxied by Rust control plane) |
+| `CONCORD_WEB_WORKERS` | `2` | Tokio worker threads for control plane (`1..=16`, default `2` for low RSS) |
+| `CONCORD_MUSL_DIR` | `/usr/local/lib/concord-client/musl` | Self-contained musl runtime dir on native installs (launches core via `ld-musl`, zero glibc deps) |
 | `TZ` | `Asia/Shanghai` | Timezone |
 
 ### Ports

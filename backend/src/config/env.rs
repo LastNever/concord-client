@@ -8,6 +8,7 @@ pub struct AppConfig {
     pub concord_dir: PathBuf,
     pub state_dir: PathBuf,
     pub seed_dir: Option<PathBuf>,
+    pub musl_dir: Option<PathBuf>,
     pub listen_addr: String,
     pub web_secret: String,
     pub web_secret_env: bool,
@@ -16,6 +17,7 @@ pub struct AppConfig {
     pub concord_bin_override: Option<String>,
     pub core_addr: String,
     pub geodata_dir: Option<PathBuf>,
+    pub worker_threads: usize,
     pub version: String,
 }
 
@@ -52,6 +54,18 @@ impl AppConfig {
                 None
             });
 
+        let musl_dir = env_trimmed("CONCORD_MUSL_DIR")
+            .map(PathBuf::from)
+            .or_else(|| {
+                let p = PathBuf::from("/usr/local/lib/concord-client/musl");
+                p.is_dir().then_some(p)
+            });
+
+        let worker_threads = env_trimmed("CONCORD_WEB_WORKERS")
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&n| (1..=16).contains(&n))
+            .unwrap_or(2);
+
         let (web_secret, web_secret_env) = match env::var("CONCORD_WEB_SECRET") {
             Ok(val) => {
                 let t = val.trim().to_string();
@@ -79,6 +93,7 @@ impl AppConfig {
             state_dir: data_dir_path.join("state"),
             data_dir: data_dir_path,
             seed_dir,
+            musl_dir,
             listen_addr,
             web_secret,
             web_secret_env,
@@ -86,6 +101,7 @@ impl AppConfig {
             concord_bin_override,
             core_addr,
             geodata_dir,
+            worker_threads,
             version: ver,
         }
     }

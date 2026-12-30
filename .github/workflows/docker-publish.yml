@@ -171,13 +171,20 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            rust_target: x86_64-unknown-linux-gnu
+            rust_target: x86_64-unknown-linux-musl
             rust_arch: x86_64
+            docker_platform: linux/amd64
+            ld_name: ld-musl-x86_64.so.1
           - arch: arm64
-            rust_target: aarch64-unknown-linux-gnu
+            rust_target: aarch64-unknown-linux-musl
             rust_arch: aarch64
+            docker_platform: linux/arm64
+            ld_name: ld-musl-aarch64.so.1
     steps:
       - uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
 
       - uses: actions/setup-node@v4
         with:
@@ -199,48 +206,53 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: backend
-          key: native-${{ matrix.arch }}
+          key: native-musl-${{ matrix.arch }}
 
-      - name: Install arm64 cross-compiler
-        if: matrix.arch == 'arm64'
+      - name: Install musl cross toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          sudo apt-get install -y --no-install-recommends musl-tools
+          if [ "${{ matrix.arch }}" = "arm64" ]; then
+            sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          fi
 
-      - name: Build Rust concord-webui (${{ matrix.arch }})
+      - name: Build static Rust concord-webui (${{ matrix.arch }})
         working-directory: backend
         env:
           APP_VERSION: ${{ needs.resolve-version.outputs.app_version }}
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
-          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
-          AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_musl: aarch64-linux-gnu-gcc
+          AR_aarch64_unknown_linux_musl: aarch64-linux-gnu-ar
+          CFLAGS_aarch64_unknown_linux_musl: "-fno-stack-protector"
         run: |
           cargo build --release --locked --target "${{ matrix.rust_target }}"
 
-      - name: Package native bundle (concord-webui + concord + geodata + uninstall.sh)
+      - name: Package universal low-RSS native bundle (musl + concord + geodata + CLI)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CONCORD_VERSION: ${{ needs.resolve-version.outputs.concord_version }}
           ARCH: ${{ matrix.arch }}
           RUST_TARGET: ${{ matrix.rust_target }}
           RUST_ARCH: ${{ matrix.rust_arch }}
+          DOCKER_PLATFORM: ${{ matrix.docker_platform }}
+          LD_NAME: ${{ matrix.ld_name }}
         run: |
           set -euxo pipefail
           STAGE="dist-native/${ARCH}"
           TMP_DL="$(mktemp -d)"
-          mkdir -p "${STAGE}/geodata"
+          mkdir -p "${STAGE}/geodata" "${STAGE}/musl"
 
-          # 1. Rust control plane
+          # 1. Static Rust control plane (zero libc dependency)
           install -m 0755 "backend/target/${RUST_TARGET}/release/concord-webui" "${STAGE}/concord-webui"
 
-          # 2. Official concord-net/concord release binary + libconcord_tsnet.so with SHA256 verification
+          # 2. Official concord-net/concord musl build (with jemalloc low-RSS) + libconcord_tsnet.so
           ENCODED_TAG="$(printf '%s' "${CONCORD_VERSION}" | sed 's/+/%2B/g')"
           API_URL="https://api.github.com/repos/concord-net/concord/releases/tags/${ENCODED_TAG}"
           CURL_OPTS="-fsSL --retry 5 --retry-delay 2 --retry-all-errors"
           curl ${CURL_OPTS} -H "User-Agent: concord-client-CI" -H "Authorization: Bearer ${GH_TOKEN}" "${API_URL}" -o "${TMP_DL}/release.json"
 
-          ASSET_NAME="$(jq -r --arg s "-${RUST_ARCH}-unknown-linux-gnu.tar.gz" '.assets[] | select(.name | endswith($s)) | .name' "${TMP_DL}/release.json" | head -n1)"
-          ASSET_URL="$(jq -r --arg s "-${RUST_ARCH}-unknown-linux-gnu.tar.gz" '.assets[] | select(.name | endswith($s)) | .browser_download_url' "${TMP_DL}/release.json" | head -n1)"
+          ASSET_NAME="$(jq -r --arg s "-${RUST_ARCH}-unknown-linux-musl.tar.gz" '.assets[] | select(.name | endswith($s)) | .name' "${TMP_DL}/release.json" | head -n1)"
+          ASSET_URL="$(jq -r --arg s "-${RUST_ARCH}-unknown-linux-musl.tar.gz" '.assets[] | select(.name | endswith($s)) | .browser_download_url' "${TMP_DL}/release.json" | head -n1)"
           SUMS_URL="$(jq -r '.assets[] | select(.name == "SHA256SUMS") | .browser_download_url' "${TMP_DL}/release.json" | head -n1)"
           test -n "${ASSET_NAME}" && test "${ASSET_NAME}" != "null"
           test -n "${ASSET_URL}" && test "${ASSET_URL}" != "null"
@@ -260,7 +272,16 @@ jobs:
           fi
           printf '%s\n' "${CONCORD_VERSION}" > "${STAGE}/concord-version"
 
-          # 3. Pre-bundled MetaCubeX geodata
+          # 3. Bundle tiny musl runtime libs from Alpine 3.21 (~2.5MB) so Concord musl+jemalloc
+          # runs natively on Debian 11/12/13, Ubuntu 20-24, Alpine, Rocky, Alma, Armbian, and OpenWrt with ZERO glibc deps!
+          docker run --rm --platform "${DOCKER_PLATFORM}" -v "$(pwd)/${STAGE}/musl:/out" alpine:3.21 sh -euxc "
+            apk add --no-cache libstdc++ libgcc
+            cp -L /lib/${LD_NAME} /out/${LD_NAME}
+            cp -L /usr/lib/libstdc++.so.6 /out/libstdc++.so.6
+            cp -L /usr/lib/libgcc_s.so.1 /out/libgcc_s.so.1
+          "
+
+          # 4. Pre-bundled MetaCubeX geodata
           curl ${CURL_OPTS} "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/geosite.dat" -o "${STAGE}/geodata/GeoSite.dat"
           curl ${CURL_OPTS} "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/country.mmdb" -o "${STAGE}/geodata/Country.mmdb"
           curl ${CURL_OPTS} "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/release/GeoLite2-ASN.mmdb" -o "${STAGE}/geodata/ASN.mmdb"
@@ -268,10 +289,11 @@ jobs:
           test "$(stat -c %s "${STAGE}/geodata/Country.mmdb")" -gt 1000000
           test "$(stat -c %s "${STAGE}/geodata/ASN.mmdb")" -gt 100000
 
-          # 4. Bundled uninstaller
+          # 5. Bundled universal CLI helper & uninstaller
+          install -m 0755 scripts/concord-client-cli.sh "${STAGE}/concord-client-cli.sh"
           install -m 0755 scripts/uninstall.sh "${STAGE}/uninstall.sh"
 
-          # 5. Create tarball
+          # 6. Create tarball
           mkdir -p release-assets
           tar -C "${STAGE}" -czf "release-assets/concord-client-linux-${ARCH}.tar.gz" .
           ls -lh "release-assets/concord-client-linux-${ARCH}.tar.gz"
@@ -311,14 +333,17 @@ jobs:
           NOTES="$(cat <<EOF
           ## concord-client ${RELEASE_TAG}
 
-          - **concord-client**: \`${RELEASE_TAG}\` (Rust single-binary \`concord-webui\` with embedded Web UI)
-          - **Bundled Concord Core**: \`${CONCORD_VERSION}\` (SHA256 verified from \`concord-net/concord\`)
+          - **Control Plane**: \`concord-webui\` ${RELEASE_TAG} (static Rust musl binary + embedded Web UI, zero libc dependency)
+          - **Bundled Concord Core**: \`${CONCORD_VERSION}\` (\`linux-musl\` with jemalloc low-RSS, SHA256 verified from \`concord-net/concord\`)
+          - **Universal Compatibility**: Self-contained musl runtime — runs natively on Debian 11–13, Ubuntu 20.04–24.04, Alpine, Rocky/Alma, Armbian, and OpenWrt/ImmortalWrt (\`systemd\` / \`procd\` / \`OpenRC\`)
           - **Geodata**: Pre-bundled \`GeoSite.dat\`, \`Country.mmdb\`, and \`ASN.mmdb\`
-          - **Docker Images**: \`lastnever/concord-client:${RELEASE_TAG}\` / \`lastnever/concord-client:latest\` & \`ghcr.io/lastnever/concord-client:${RELEASE_TAG}\` / \`ghcr.io/lastnever/concord-client:latest\` (\`linux/amd64\`, \`linux/arm64\`)
+          - **Docker Images**: \`lastnever/concord-client:${RELEASE_TAG}\` / \`lastnever/concord-client:latest\` & \`ghcr.io/lastnever/concord-client:${RELEASE_TAG}\` / \`ghcr.io/lastnever/concord-client:latest\` (\`linux/amd64\`, \`linux/arm64\`, Alpine 3.21)
 
-          ### Linux Native One-Line Install
-          \`\`\`bash
-          curl -fsSL https://raw.githubusercontent.com/LastNever/concord-client/main/scripts/install.sh | sudo bash
+          ### Universal Linux / Router One-Line Install
+          \`\`\`sh
+          curl -fsSL https://raw.githubusercontent.com/LastNever/concord-client/main/scripts/install.sh | sudo sh
+          # OpenWrt / root without sudo or curl:
+          wget -qO- https://raw.githubusercontent.com/LastNever/concord-client/main/scripts/install.sh | sh
           \`\`\`
           EOF
           )"
