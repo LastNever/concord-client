@@ -466,6 +466,12 @@ curl -fsSL https://raw.githubusercontent.com/LastNever/concord-client/main/scrip
 
 ---
 
+## 友情链接
+
+- [LINUX DO](https://linux.do) — 新的理想型社区
+
+---
+
 ## 致谢与开源协议
 
 - 代理核心：[concord-net/concord](https://github.com/concord-net/concord)（高性能 Rust Clash 兼容核心）

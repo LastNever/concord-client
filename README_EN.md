@@ -465,6 +465,12 @@ The default **Transparent Gateway** preset keeps `network.ipv6: false` and `dns.
 
 ---
 
+## Links
+
+- [LINUX DO](https://linux.do) — a community for tech enthusiasts
+
+---
+
 ## Acknowledgements & License
 
 - Core engine: [concord-net/concord](https://github.com/concord-net/concord)
